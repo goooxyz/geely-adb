@@ -77,8 +77,9 @@ function Show-Status {
     if (-not $d -or @($d).Count -eq 0) {
         Write-Host "  未检测到设备" -ForegroundColor Yellow
         Write-Host "  排查顺序：" -ForegroundColor DarkGray
-        Write-Host "   1) 车机电话 App 输 #*32279 进工程模式，设置里打开「ADB 模式」" -ForegroundColor DarkGray
-        Write-Host "      （工程模式里没有 ADB 模式 → 再输 #*98813 重启车机，然后重进 #*32279）" -ForegroundColor DarkGray
+        $ec = Get-EngineeringCode
+        Write-Host "   1) 车机电话 App 输入工程模式码 $ec 进工程模式，设置里打开「ADB 模式」" -ForegroundColor DarkGray
+        Write-Host "      （码不是固定的，按当前时间算：#* +（月份+5）+ 日期 + 小时，小时按12小时制 18点=6点，三段不补零）" -ForegroundColor DarkGray
         Write-Host "   2) 用公对公线接车机左侧的 USB 数据口，换另一个口/换线再试" -ForegroundColor DarkGray
         Write-Host "   3) 车机屏幕弹出「允许 USB 调试」时务必点允许（勾选始终允许）" -ForegroundColor DarkGray
         return $false
@@ -136,6 +137,14 @@ function Wait-Device {
 
         Start-Sleep -Milliseconds 1000
     }
+}
+
+function Get-EngineeringCode {
+    # 车机工程模式码：#* + (月份+5) + 日期 + 小时(12 小时制，取 0~12，超过 12 就减 12)，三段不补零
+    $now = Get-Date
+    $h = $now.Hour
+    if ($h -gt 12) { $h = $h - 12 }
+    return ('#*{0}{1}{2}' -f ($now.Month + 5), $now.Day, $h)
 }
 
 function Get-AppList {
@@ -470,6 +479,7 @@ try { Clear-Host } catch {}
 Write-Host ""
 Write-Host "  吉利车机 ADB 助手 · geely-adb" -ForegroundColor Cyan
 Write-Host "  adb: $ADB   [$AdbSource]"
+Write-Host "  工程模式码: $(Get-EngineeringCode)   （现在在车机电话 App 里该输的码，随时间变）" -ForegroundColor DarkCyan
 $apkCount = (Get-AppList).Count
 if (Test-Path -LiteralPath $AppDir) {
     Write-Host "  app 目录: $AppDir  （$apkCount 个安装包）"
