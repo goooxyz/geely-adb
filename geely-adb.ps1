@@ -79,9 +79,9 @@ function Show-Status {
         Write-Host "  排查顺序：" -ForegroundColor DarkGray
         $ec = Get-EngineeringCode
         Write-Host "   1) 车机电话 App 输入工程模式码 $ec 进工程模式，设置里打开「ADB 模式」" -ForegroundColor DarkGray
-        Write-Host "      （码不是固定的，按当前时间算：#* +（月份+5）+ 日期 + 小时，小时按12小时制 18点=6点，三段不补零）" -ForegroundColor DarkGray
-        Write-Host "   2) 用公对公线接车机左侧的 USB 数据口，换另一个口/换线再试" -ForegroundColor DarkGray
-        Write-Host "   3) 车机屏幕弹出「允许 USB 调试」时务必点允许（勾选始终允许）" -ForegroundColor DarkGray
+        Write-Host "      （码不是固定的，按当前时间算：#* +（月份+5）+ 日期 + 小时，小时按12小时制 18点=6点，月份、日期、小时前面的0忽略不写）" -ForegroundColor DarkGray
+        Write-Host "   2) 用公对公线接车机靠副驾的 USB 数据口，换另一个口/换线再试" -ForegroundColor DarkGray
+        Write-Host "   3) 如果车机屏幕弹出「允许 USB 调试」时务必点允许（如果没弹就忽略这一步）" -ForegroundColor DarkGray
         return $false
     }
     Write-Host ""
@@ -479,7 +479,7 @@ try { Clear-Host } catch {}
 Write-Host ""
 Write-Host "  吉利车机 ADB 助手 · geely-adb" -ForegroundColor Cyan
 Write-Host "  adb: $ADB   [$AdbSource]"
-Write-Host "  工程模式码: $(Get-EngineeringCode)   （现在在车机电话 App 里该输的码，随时间变）" -ForegroundColor DarkCyan
+Write-Host "  工程模式码: $(Get-EngineeringCode)   （现在在车机电话 App 里该输的码，随时间变，每个小时变一次）" -ForegroundColor DarkCyan
 $apkCount = (Get-AppList).Count
 if (Test-Path -LiteralPath $AppDir) {
     Write-Host "  app 目录: $AppDir  （$apkCount 个安装包）"
