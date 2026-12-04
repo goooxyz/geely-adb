@@ -4,6 +4,8 @@
 
 最初为吉利博越L（Flyme Auto，2560×1600 横屏）开发并实测，其他吉利车型与安卓车机理论上通用。
 
+**开箱即用**：仓库已内置 `adb\`（platform-tools），下载解压后直接双击 bat 即可，不用另装任何东西。
+
 ## 功能
 
 | 序号 | 功能 | 说明 |
@@ -24,15 +26,14 @@
 
 - Windows 10 / 11
 - PowerShell 5.1（系统自带）或 PowerShell 7（推荐，中文输出与颜色更正常）
-- Google platform-tools（提供 `adb.exe`）
+- 无需预先安装 ADB 或配置环境变量，`adb\` 已随仓库提供
 
 ## 目录结构
 
 ```
 geely-adb/
-├─ app/                      # 放要安装的 .apk，脚本自动扫描
-│  └─ example.apk
-├─ adb/                      # platform-tools，脚本只从这里找 adb
+├─ app/                      # 放要安装的 .apk，脚本自动扫描（空目录已保留）
+├─ adb/                      # 已内置 platform-tools，脚本只从这里找 adb
 │  ├─ adb.exe
 │  ├─ AdbWinApi.dll          # 必需，缺了能启动但连不上设备
 │  ├─ AdbWinUsbApi.dll       # 必需
@@ -49,11 +50,13 @@ geely-adb/
 
 ## 快速开始
 
-1. 下载 [platform-tools](https://developer.android.com/tools/releases/platform-tools)，解压出 `adb.exe` 等文件放进 `adb\`
+1. 克隆或下载本仓库（已含 `adb\`，无需另装）
 2. 把要装的 APK 丢进 `app\`
 3. 双击 `吉利车机ADB助手.bat`
 4. 车机侧开启 ADB 调试（见下），插 USB 数据线
 5. 菜单选 `1` 等待连接，连上后选 `2` 装包
+
+想用自己下载的更新版本 platform-tools，直接覆盖 `adb\` 里同名文件即可。
 
 ## 车机侧开启 ADB
 
@@ -99,13 +102,10 @@ geely-adb/
 
 ## 关于 adb 二进制
 
-仓库里**不包含** platform-tools 二进制（已在 `.gitignore` 中排除）：
+`adb\` 目录里的文件来自 Google 官方 [platform-tools](https://developer.android.com/tools/releases/platform-tools)，随仓库一起提供是为了让工具开箱即用，当前版本为 `adb 33.0.1-8253317`。
 
-- Google platform-tools 受 Android SDK 条款约束，不适合直接随仓库二次分发
-- 二进制体积大，且版本需自行控制
+- `adb` 本身属于 AOSP 项目，采用 Apache License 2.0，允许再分发
+- Google 对 platform-tools 整包的下载使用有 SDK 条款约束，如权利人要求，仓库可随时移除 `adb\` 改为由使用者自行下载
+- 需要更新时，用官方 platform-tools 覆盖 `adb\` 内同名文件即可，脚本不做版本校验
 
-请用户自行从官方渠道下载后放入 `adb\`。
-
-## License
-
-[MIT](LICENSE) © 2026 虫虫不咬人
+仓库**不包含**任何 APK 安装包（`app\` 下只有占位文件），安装包请自行放入。

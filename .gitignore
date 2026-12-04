@@ -3,12 +3,7 @@ app/*.apk
 app/*.apks
 app/*.xapk
 
-# platform-tools 二进制：Google SDK 条款限制再分发，让使用者自行下载
-adb/
-adb.exe
-AdbWinApi.dll
-AdbWinUsbApi.dll
-fastboot.exe
+# 如果自己解压了官方 platform-tools 到 platform-tools/ 目录，不入库
 platform-tools/
 
 # 脚本运行时产物
