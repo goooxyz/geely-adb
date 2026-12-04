@@ -1,4 +1,4 @@
-<#
+﻿<#
   吉利车机 ADB 助手 · geely-adb
   面向吉利车机（银河 OS / Flyme Auto 等安卓车机）的 ADB 交互工具
   用法：双击同目录的「吉利车机ADB助手.bat」，或
