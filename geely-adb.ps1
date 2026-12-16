@@ -20,6 +20,8 @@ try { $OutputEncoding = [System.Text.Encoding]::UTF8 } catch {}
 $ScriptDir = if ($PSScriptRoot) { $PSScriptRoot } else { Split-Path -Parent $MyInvocation.MyCommand.Path }
 if (-not $ScriptDir) { $ScriptDir = (Get-Location).Path }
 $AppDir = Join-Path $ScriptDir 'app'
+$Version = '1.1.0'
+$script:Serial = $null   # 多设备时选定的车机序列号，后续命令自动带 -s
 
 # ---------------- 定位 adb（只认脚本目录，整包拷走即可用） ----------------
 $cand = @(
@@ -41,6 +43,11 @@ $AdbSource = '脚本自带 ' + $ADB.Substring($ScriptDir.Length).TrimStart('\')
 
 function Run-Adb {
     param([string[]]$AdbArgs)
+    # 已选定设备时自动带 -s，避免同时连着手机和车机时 adb 报 more than one device
+    $noSerial = @('devices','start-server','kill-server','version','connect','disconnect','pair')
+    if ($script:Serial -and $AdbArgs.Count -gt 0 -and $noSerial -notcontains $AdbArgs[0]) {
+        $AdbArgs = @('-s', $script:Serial) + $AdbArgs
+    }
     $old = $ErrorActionPreference
     $ErrorActionPreference = 'SilentlyContinue'
     $out = & $ADB @AdbArgs 2>&1
@@ -67,8 +74,29 @@ function Get-AdbDevices {
 }
 
 function Test-Connected {
-    $d = Get-AdbDevices
-    return (@($d | Where-Object { $_.State -eq 'device' }).Count -gt 0)
+    $d = @(Get-AdbDevices | Where-Object { $_.State -eq 'device' })
+    if ($script:Serial) { return (@($d | Where-Object { $_.Serial -eq $script:Serial }).Count -gt 0) }
+    return ($d.Count -gt 0)
+}
+
+function Select-Device {
+    # 只有一台可用设备时自动选中；多台时让用户选，选定后所有命令只操作这台
+    $d = @(Get-AdbDevices | Where-Object { $_.State -eq 'device' })
+    if ($d.Count -eq 0) { $script:Serial = $null; return }
+    if ($script:Serial -and @($d | Where-Object { $_.Serial -eq $script:Serial }).Count -gt 0) { return }
+    if ($d.Count -eq 1) { $script:Serial = $d[0].Serial; return }
+    Write-Host ""
+    Write-Host "  检测到 $($d.Count) 台可用设备，选一台要操作的（车机通常是型号带 Geely/Flyme 的那台）：" -ForegroundColor Yellow
+    for ($i = 0; $i -lt $d.Count; $i++) {
+        Write-Host ("  {0,2}.  {1}   {2}" -f ($i + 1), $d[$i].Serial, $d[$i].Model)
+    }
+    if ($Check) { $script:Serial = $d[0].Serial; return }
+    $ans = Read-Host "  输入序号（回车选第 1 台）"
+    $n = 1
+    if ($ans -match '^\d+$') { $n = [int]$ans }
+    if ($n -lt 1 -or $n -gt $d.Count) { $n = 1 }
+    $script:Serial = $d[$n - 1].Serial
+    Write-Host "  已选定: $($script:Serial)" -ForegroundColor Green
 }
 
 function Show-Status {
@@ -77,8 +105,8 @@ function Show-Status {
     if (-not $d -or @($d).Count -eq 0) {
         Write-Host "  未检测到设备" -ForegroundColor Yellow
         Write-Host "  排查顺序：" -ForegroundColor DarkGray
-        $ec = Get-EngineeringCode
-        Write-Host "   1) 车机电话 App 输入工程模式码 $ec 进工程模式，设置里打开「ADB 模式」" -ForegroundColor DarkGray
+        $ec = Get-EngineeringCode; $ecNext = Get-EngineeringCode -At (Get-Date).AddHours(1)
+        Write-Host "   1) 车机电话 App 输入工程模式码 $ec 进工程模式（下一小时起用 $ecNext），设置里打开「ADB 模式」" -ForegroundColor DarkGray
         Write-Host "      （码不是固定的，按当前时间算：#* +（月份+5）+ 日期 + 小时，小时按12小时制 18点=6点，月份、日期、小时前面的0忽略不写）" -ForegroundColor DarkGray
         Write-Host "   2) 用公对公线接车机靠副驾的 USB 数据口，换另一个口/换线再试" -ForegroundColor DarkGray
         Write-Host "   3) 如果车机屏幕弹出「允许 USB 调试」时务必点允许（如果没弹就忽略这一步）" -ForegroundColor DarkGray
@@ -94,6 +122,7 @@ function Show-Status {
         }
     }
     Write-Host ""
+    Select-Device
     return (Test-Connected)
 }
 
@@ -140,8 +169,9 @@ function Wait-Device {
 }
 
 function Get-EngineeringCode {
+    param([datetime]$At = (Get-Date))
     # 车机工程模式码：#* + (月份+5) + 日期 + 小时(12 小时制，取 0~12，超过 12 就减 12)，三段不补零
-    $now = Get-Date
+    $now = $At
     $h = $now.Hour
     if ($h -gt 12) { $h = $h - 12 }
     return ('#*{0}{1}{2}' -f ($now.Month + 5), $now.Day, $h)
@@ -247,29 +277,62 @@ function Install-Apk {
     Install-One -File (Get-Item -LiteralPath $ans) | Out-Null
 }
 
+function Get-ThirdPartyApps {
+    # 一次 shell 调用拿全部：包名|版本号|APK大小(字节)，避免逐个包往返
+    $cmd = 'for p in $(pm list packages -3 | cut -d: -f2); do path=$(pm path $p | head -1 | cut -d: -f2); ver=$(dumpsys package $p | grep -m1 versionName | cut -d= -f2); size=$(stat -c %s "$path" 2>/dev/null); echo "$p|$ver|$size"; done'
+    $raw = Run-Adb @('shell', $cmd)
+    $apps = @()
+    foreach ($line in ($raw -split "\r?\n")) {
+        if ($line -match '^([\w.]+)\|([^|]*)\|(\d*)$') {
+            $sizeMB = if ($Matches[3]) { [math]::Round([long]$Matches[3] / 1MB, 1) } else { 0 }
+            $apps += [pscustomobject]@{ Package = $Matches[1]; Version = $Matches[2].Trim(); SizeMB = $sizeMB }
+        }
+    }
+    return @($apps | Sort-Object Package)
+}
+
 function List-ThirdParty {
-    if (-not (Test-Connected)) { Write-Host "  没连上设备。" -ForegroundColor Red; return }
-    $raw = Run-Adb @('shell','pm','list','packages','-3')
-    $pkgs = ($raw -split "\r?\n") | Where-Object { $_ -match '^package:' } | ForEach-Object { $_.Substring(8).Trim() }
+    if (-not (Test-Connected)) { Write-Host "  没连上设备。" -ForegroundColor Red; return @() }
+    $apps = @(Get-ThirdPartyApps)
     Write-Host ""
-    if (-not $pkgs) { Write-Host "  当前没有第三方应用（车机是纯净状态）" -ForegroundColor Yellow; return }
-    Write-Host "  已安装的第三方应用（$($pkgs.Count) 个）：" -ForegroundColor Cyan
-    $i = 1
-    foreach ($p in $pkgs) { Write-Host ("  {0,2}. {1}" -f $i, $p); $i++ }
+    if ($apps.Count -eq 0) { Write-Host "  当前没有第三方应用（车机是纯净状态）" -ForegroundColor Yellow; return @() }
+    Write-Host "  已安装的第三方应用（$($apps.Count) 个）：" -ForegroundColor Cyan
+    for ($i = 0; $i -lt $apps.Count; $i++) {
+        Write-Host ("  {0,2}.  {1,-45}  v{2,-14}  {3} MB" -f ($i + 1), $apps[$i].Package, $apps[$i].Version, $apps[$i].SizeMB)
+    }
     Write-Host ""
+    return $apps
 }
 
 function Uninstall-App {
     if (-not (Test-Connected)) { Write-Host "  没连上设备。" -ForegroundColor Red; return }
-    List-ThirdParty
-    $pkg = Read-Host "  输入要卸载的包名（整行复制，回车取消）"
-    if ([string]::IsNullOrWhiteSpace($pkg)) { return }
-    $pkg = $pkg.Trim()
-    Write-Host "  正在卸载 $pkg ..." -ForegroundColor Cyan
-    $r1 = Run-Adb @('shell','pm','uninstall','--user','0', $pkg)
+    $apps = @(List-ThirdParty)
+    if ($apps.Count -eq 0) { return }
+    $ans = Read-Host "  输入要卸载的序号（也可整行粘贴包名，回车取消）"
+    if ([string]::IsNullOrWhiteSpace($ans)) { return }
+    $ans = $ans.Trim()
+    $pkg = $null
+    if ($ans -match '^\d+$') {
+        $n = [int]$ans
+        if ($n -lt 1 -or $n -gt $apps.Count) { Write-Host "  序号超出范围（1~$($apps.Count)）" -ForegroundColor Red; return }
+        $pkg = $apps[$n - 1].Package
+    } else {
+        $pkg = $ans
+    }
+    $keep = Read-Host "  确认卸载 $pkg ？回车=直接卸载，输入 k=保留数据卸载，输入 n=取消"
+    if ($keep -match '^(n|N|no)$') { Write-Host "  已取消。"; return }
+    $keepData = ($keep -match '^(k|K)$')
+    Write-Host "  正在卸载 $pkg ...$(if ($keepData) { '（保留数据）' })" -ForegroundColor Cyan
+    $args1 = @('shell','pm','uninstall','--user','0')
+    if ($keepData) { $args1 += '-k' }
+    $args1 += $pkg
+    $r1 = Run-Adb $args1
     Write-Host "  $r1" -ForegroundColor DarkGray
     if ($r1 -match 'Success') { Write-Host "  [成功] 已卸载" -ForegroundColor Green; return }
-    $r2 = Run-Adb @('uninstall', $pkg)
+    $args2 = @('uninstall')
+    if ($keepData) { $args2 += '-k' }
+    $args2 += $pkg
+    $r2 = Run-Adb $args2
     Write-Host "  $r2" -ForegroundColor DarkGray
     if ($r2 -match 'Success') { Write-Host "  [成功] 已卸载" -ForegroundColor Green }
     else { Write-Host "  [失败] 卸载被拒，可能是系统预装应用（冻结了也不影响使用）" -ForegroundColor Red }
@@ -316,7 +379,8 @@ function Save-Screenshot {
     Write-Host "  正在截图..." -NoNewline
 
     # 方式一：exec-out 直出到本地文件，不经过车机文件系统，避开 /sdcard 权限和 stat 协议问题
-    $cmdLine = '"' + $ADB + '" exec-out screencap -p > "' + $tmp + '"'
+    $serialArg = if ($script:Serial) { ' -s ' + $script:Serial } else { '' }
+    $cmdLine = '"' + $ADB + '"' + $serialArg + ' exec-out screencap -p > "' + $tmp + '"'
     & cmd.exe /c $cmdLine 2>&1 | Out-Null
 
     $ok = $false
@@ -355,7 +419,9 @@ function Invoke-Custom {
     if (-not (Test-Connected)) { Write-Host "  没连上设备。" -ForegroundColor Red; return }
     $c = Read-Host "  输入 adb shell 命令（回车取消；最长跑 20 秒，按任意键中止）"
     if ([string]::IsNullOrWhiteSpace($c)) { return }
-    $parts = @('shell') + ($c.Trim() -split '\s+')
+    $parts = @()
+    if ($script:Serial) { $parts += @('-s', $script:Serial) }
+    $parts += @('shell') + ($c.Trim() -split '\s+')
 
     $job = Start-Job -ScriptBlock { param($adb, $a) & $adb @a 2>&1 | Out-String } -ArgumentList $ADB, $parts
     Write-Host "  执行中（按任意键中止）..." -NoNewline
@@ -466,9 +532,36 @@ function Reset-Adb {
     Start-Sleep -Milliseconds 600
     & $ADB start-server 2>&1 | Out-Null
     Start-Sleep -Milliseconds 600
-    if (Test-Connected) { & $ADB reconnect device 2>&1 | Out-Null }
+    if (Test-Connected) { if ($script:Serial) { & $ADB -s $script:Serial reconnect device 2>&1 | Out-Null } else { & $ADB reconnect device 2>&1 | Out-Null } }
     Write-Host " 完成" -ForegroundColor Green
     Show-Status | Out-Null
+}
+
+function Export-Diagnostics {
+    $stamp = Get-Date -Format 'yyyyMMdd_HHmmss'
+    $dest = Join-Path $ScriptDir "geely-adb-diagnostics_$stamp.log"
+    $lines = @()
+    $lines += "geely-adb 诊断日志  版本 $Version  生成时间 $(Get-Date -Format 'yyyy-MM-dd HH:mm:ss')"
+    $lines += "PowerShell: $($PSVersionTable.PSVersion)  系统: $([System.Environment]::OSVersion.VersionString)"
+    $lines += "adb 路径: $ADB"
+    $lines += "adb 版本:"; $lines += (Run-Adb @('version'))
+    $lines += ""; $lines += "设备列表 (adb devices -l):"; $lines += (Run-Adb @('devices','-l'))
+    $lines += "当前选定设备: $(if ($script:Serial) { $script:Serial } else { '未选定' })"
+    $lines += "工程模式码: 当前 $(Get-EngineeringCode)，下一小时 $(Get-EngineeringCode -At (Get-Date).AddHours(1))"
+    if (Test-Connected) {
+        $lines += ""; $lines += "车机信息:"
+        foreach ($prop in @('ro.product.manufacturer','ro.product.model','ro.product.device','ro.build.version.release','ro.build.version.sdk','ro.build.display.id','ro.product.cpu.abi','ro.debuggable','ro.secure')) {
+            $lines += "  $prop = $((Run-Adb @('shell','getprop',$prop)) -replace '\r?\n','')"
+        }
+        $lines += "  屏幕 = $((Run-Adb @('shell','wm','size')) -replace '\r?\n',' ')"
+        $lines += ""; $lines += "第三方应用 (pm list packages -3):"
+        $lines += (Run-Adb @('shell','pm','list','packages','-3'))
+    } else {
+        $lines += ""; $lines += "未连接设备，跳过车机信息采集。"
+    }
+    $lines -join "`r`n" | Out-File -LiteralPath $dest -Encoding UTF8
+    Write-Host "  诊断日志已保存: $dest" -ForegroundColor Green
+    Write-Host "  报错求助时把这个文件发给对方即可，不含账号密码。" -ForegroundColor DarkGray
 }
 
 # ---------------- 入口 ----------------
@@ -477,9 +570,10 @@ if ($Check) { Show-Status | Out-Null; return }
 
 try { Clear-Host } catch {}
 Write-Host ""
-Write-Host "  吉利车机 ADB 助手 · geely-adb" -ForegroundColor Cyan
+Write-Host "  吉利车机 ADB 助手 · geely-adb  v$Version" -ForegroundColor Cyan
 Write-Host "  adb: $ADB   [$AdbSource]"
-Write-Host "  工程模式码: $(Get-EngineeringCode)   （现在在车机电话 App 里该输的码，随时间变，每个小时变一次）" -ForegroundColor DarkCyan
+$nextHour = (Get-Date).AddHours(1)
+Write-Host "  工程模式码: $(Get-EngineeringCode)   （下一小时 $($nextHour.ToString('HH')):00 起用 $(Get-EngineeringCode -At $nextHour)，临近整点输不进就等新码）" -ForegroundColor DarkCyan
 $apkCount = (Get-AppList).Count
 if (Test-Path -LiteralPath $AppDir) {
     Write-Host "  app 目录: $AppDir  （$apkCount 个安装包）"
@@ -495,7 +589,8 @@ while ($true) {
     Write-Host "  3 查看第三方应用           4 卸载应用"
     Write-Host "  5 车机信息                 6 截图保存"
     Write-Host "  7 执行自定义命令           8 重启 adb 服务"
-    Write-Host "  9 检测 root 权限           0 退出"
+    Write-Host "  9 检测 root 权限           10 导出诊断日志"
+    Write-Host "  0 退出"
     Write-Host ""
     $sel = Read-Host "  选择"
     switch ($sel.Trim()) {
@@ -508,6 +603,7 @@ while ($true) {
         '7' { Invoke-Custom }
         '8' { Reset-Adb }
         '9' { Test-Root }
+        '10' { Export-Diagnostics }
         '0' { return }
         default { Write-Host "  没有这个选项" -ForegroundColor Yellow }
     }
